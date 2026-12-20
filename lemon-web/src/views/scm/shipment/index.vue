@@ -51,7 +51,7 @@
           </template>
           <template v-else-if="column.key === 'carrier'">
             <DictTag type="scm_carrier" :value="record.carrier" />
-            <div class="sub-text">{{ record.trackingNo || $t('scm.shipment.noTrackingNo') }}</div>
+            <div class="sub-text">{{ record.trackingNo || (record.carrier === SELF_CARRIER ? '-' : $t('scm.shipment.noTrackingNo')) }}</div>
           </template>
           <template v-else-if="column.key === 'receiver'">
             <div>{{ record.receiver || '-' }} {{ record.phone }}</div>
@@ -113,8 +113,8 @@
             </a-form-item>
           </a-col>
           <a-col :xs="24" :sm="12">
-            <a-form-item :label="$t('scm.shipment.trackingNo')" name="trackingNo">
-              <a-input v-model:value="form.trackingNo" :maxlength="64" :placeholder="$t('scm.shipment.requiredOnShip')" />
+            <a-form-item :label="$t('scm.shipment.trackingNo')" name="trackingNo" :required="editRequiresTracking">
+              <a-input v-model:value="form.trackingNo" :maxlength="64" :placeholder="$t(form.carrier === SELF_CARRIER ? 'scm.trade.optional' : 'scm.shipment.requiredOnShip')" />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :sm="12">
@@ -209,9 +209,13 @@
           </a-timeline>
         </template>
       </a-spin>
-      <template v-if="detail && userStore.hasPerm('scm:shipment:track') && detail.status !== ShipmentStatus.SIGNED" #footer>
-        <div class="drawer-footer">
-          <a-button v-if="[ShipmentStatus.SHIPPED, ShipmentStatus.EXCEPTION].includes(detail.status)" @click="openAction('track')">
+      <template #footer>
+        <ShipmentReceipt
+          v-if="detail?.status === ShipmentStatus.SIGNED && userStore.hasPerm('fin:receipt:add')"
+          :key="detail.id" :shipment="detail"
+        />
+        <div v-if="canTrack" class="drawer-footer">
+          <a-button v-if="inTransit" @click="openAction('track')">
             <template #icon><MessageOutlined /></template>{{ $t('scm.shipment.addTrack') }}
           </a-button>
           <a-button v-if="detail.status === ShipmentStatus.SHIPPED" danger @click="openAction('exception')">
@@ -229,8 +233,8 @@
 
     <a-modal v-model:open="action.open" :title="ACTIONS[action.type]?.title" :confirm-loading="action.saving" @ok="submitAction">
       <a-form layout="vertical">
-        <a-form-item v-if="action.type === 'ship'" :label="$t('scm.shipment.trackingNo')" required>
-          <a-input v-model:value="action.trackingNo" :maxlength="64" />
+        <a-form-item v-if="action.type === 'ship'" :label="$t('scm.shipment.trackingNo')" :required="detail?.carrier !== SELF_CARRIER">
+          <a-input v-model:value="action.trackingNo" :maxlength="64" :placeholder="detail?.carrier === SELF_CARRIER ? $t('scm.trade.optional') : undefined" />
         </a-form-item>
         <a-form-item v-if="['ship', 'sign'].includes(action.type)" :label="action.type === 'ship' ? $t('scm.shipment.shipDate') : $t('scm.shipment.signDate')">
           <a-date-picker v-model:value="action.date" value-format="YYYY-MM-DD" class="full" />
@@ -244,6 +248,7 @@
 </template>
 
 <script setup>
+import ShipmentReceipt from './ShipmentReceipt.vue'
 import SubPage from '@/components/SubPage.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -308,6 +313,9 @@ function resetQuery() {
 }
 
 // ---------------------------------------------------------------- 新增 / 编辑
+const SELF_CARRIER = 'SELF'
+const editRequiresTracking = computed(() => form.value.carrier !== SELF_CARRIER &&
+  [ShipmentStatus.SHIPPED, ShipmentStatus.EXCEPTION].includes(form.value.status))
 const rules = {
   tradeDocId: [{ required: true, message: t('scm.shipment.selectDoc') }],
   carrier: [{ required: true, message: t('scm.shipment.selectCarrier') }],
@@ -423,6 +431,10 @@ const remove = useAction(deleteShipment, { successKey: 'common.msg.deleteSuccess
 const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detail = ref()
+const inTransit = computed(() => [ShipmentStatus.SHIPPED, ShipmentStatus.EXCEPTION].includes(detail.value?.status))
+const canTrack = computed(() =>
+  (detail.value?.status === ShipmentStatus.PENDING || inTransit.value) && userStore.hasPerm('scm:shipment:track')
+)
 async function loadDetail(id) {
   detailLoading.value = true
   try {
