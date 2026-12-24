@@ -506,6 +506,7 @@ const actions = computed(() => {
             salesOrderNo: d.orderNo,
             customerId: d.partnerId,
             contractAmount: d.totalAmount,
+            invoiceKind: d.invoiceKind || undefined,
             name: `${d.partnerName || ''} ${d.orderNo}`.trim()
           }
         })
