@@ -65,6 +65,10 @@ export default {
     separator: '; '
   },
   freight: {
+    defaultSettle: 'Default freight settlement',
+    defaultSettleTip: 'Applied to direct and picked deliveries. You can change it for each dispatch and enter the amount and payment account at delivery or shipment.',
+    shipmentCash: 'Cash freight generates a sales freight expense document for cashier confirmation.',
+    shipmentAdvance: 'Cash freight advanced for the customer generates an expense document and a customer receivable.',
     label: 'Freight',
     value: 'Freight {amount}',
     payTo: 'Freight paid to',
@@ -591,6 +595,11 @@ export default {
     giftExpected: 'Promotion gives {qty}'
   },
   delivery: {
+    oqcTip: 'Shipment inspection has not passed yet; goods can ship after passing',
+    oqcNo: 'Inspection No.',
+    oqcMaterial: 'Material',
+    oqcResult: 'Shipment Inspection',
+    oqcPending: 'To Inspect',
     title: 'Delivery Notice',
     addTitle: 'New Delivery Notice',
     printPickList: 'Print Pick List',
@@ -839,12 +848,11 @@ export default {
     carrierSupplier: 'Freight Supplier',
     freightBearer: 'Freight borne by',
     customerBears: 'Customer pays',
-    customerHint: 'Customer pays (advanced by us): select the freight supplier; shipping generates the carrier payable and the customer freight receivable, which offset in the freight advance account; not sales revenue, gross profit unaffected',
-    customerNeedsCarrier: 'Select the freight supplier when the customer bears the freight (even if the carrier is paid in cash on the spot; settle its payable when paying)',
-    companyHint: 'Company pays: freight is a selling expense; a payable is generated if a freight supplier is selected, otherwise record the expense separately',
+    customerHint: 'Customer pays (advanced by us): monthly settlement requires a freight supplier; shipping generates the carrier payable and the customer freight receivable, which offset in the freight advance account; not sales revenue, gross profit unaffected',
+    companyHint: 'Company pays: freight is a selling expense. Cash generates an expense document; monthly generates a payable to the freight supplier',
+    unsettledHint: 'No settlement method was selected on shipping, so no freight document was generated. Record the expense separately',
     customerBilled: 'Freight receivable generated',
     carrierSupplierExtra: 'On shipping, a payable to this supplier is generated for the freight (selling expense if the company pays, freight advance if the customer pays)',
-    noPayable: 'No payable',
     outDoc: 'Delivery',
     orderNo: 'Order No.',
     supplierParen: ' ({name})',

@@ -7,7 +7,7 @@
         o.id, o.order_no, o.kind, o.partner_id, o.order_date, o.delivery_date, o.warehouse_id, o.status, o.total_qty,
         o.total_amount, o.tax_amount, o.source, o.flow_instance_id, o.remark, o.version, o.currency, o.exchange_rate, o.dept_id, o.create_by, o.approve_by,
         o.approve_time, o.create_time, o.update_time, o.contract_id, o.supplier_confirm, o.promised_date, o.confirm_remark, o.confirm_time,
-        o.discount_amount, o.rebate_amount, o.whole_discount, o.line_discount, o.total_weight, o.invoice_kind, o.close_adjust, o.external_no, o.salesman_id, su.nickname AS salesman_name,
+        o.discount_amount, o.rebate_amount, o.whole_discount, o.line_discount, o.total_weight, o.invoice_kind, o.freight_settle, o.close_adjust, o.external_no, o.salesman_id, su.nickname AS salesman_name,
         pc.contract_no, COALESCE(sp.code, cu.code) AS partner_code, COALESCE(sp.name, cu.name) AS partner_name,
         w.name AS warehouse_name, u.nickname AS create_by_name, au.nickname AS approve_by_name,
         (SELECT COALESCE(SUM(i.done_qty - i.return_qty), 0) FROM scm_order_item i WHERE i.order_id = o.id) AS done_qty
@@ -113,6 +113,17 @@
           AND o.status IN <foreach collection="statuses" item="s" open="(" separator="," close=")">#{s}</foreach>
           AND i.material_id IN <foreach collection="materialIds" item="id" open="(" separator="," close=")">#{id}</foreach>
         GROUP BY i.material_id
+    </select>
+
+    <select id="selectOpenReceipts" resultType="com.lemon.erp.modules.scm.dto.OpenReceipt">
+        SELECT i.material_id AS material_id, COALESCE(o.promised_date, i.delivery_date, o.delivery_date) AS "date",
+               i.qty - i.done_qty + i.replenish_qty AS qty, o.order_no AS order_no
+        FROM scm_order o
+        JOIN scm_order_item i ON i.order_id = o.id
+        WHERE o.kind = 'PURCHASE' AND i.qty - i.done_qty + i.replenish_qty &gt; 0
+          AND o.status IN <foreach collection="statuses" item="s" open="(" separator="," close=")">#{s}</foreach>
+          AND i.material_id IN <foreach collection="materialIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY o.id, i.id
     </select>
 
 </mapper>

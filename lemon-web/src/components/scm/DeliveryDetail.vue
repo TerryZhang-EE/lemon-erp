@@ -29,6 +29,9 @@
           </a-descriptions-item>
           <a-descriptions-item :label="$t('scm.delivery.customer')">{{ detail.customerName || '-' }}</a-descriptions-item>
           <a-descriptions-item :label="$t('scm.delivery.shipWarehouse')">{{ detail.warehouseName || '-' }}</a-descriptions-item>
+          <a-descriptions-item v-if="detail.freightSettle" :label="$t('scm.freight.settle')">
+            <DictTag type="scm_freight_settle" :value="detail.freightSettle" />
+          </a-descriptions-item>
           <a-descriptions-item :label="$t('scm.delivery.shipDate')">{{ detail.shipDate || '-' }}</a-descriptions-item>
           <a-descriptions-item :label="$t('scm.delivery.prepared')">{{ detail.createByName || '-' }} {{ detail.createTime }}</a-descriptions-item>
           <a-descriptions-item v-if="detail.pickTime" :label="$t('scm.delivery.picked')">{{ detail.pickByName || '-' }} {{ detail.pickTime }}</a-descriptions-item>
@@ -46,6 +49,24 @@
           class="doc-desc"
           :message="$t('scm.delivery.pendingTip')"
         />
+
+        <div v-if="!editing && detail.inspections?.length" class="doc-desc">
+          <a-alert v-if="detail.status === DeliveryStatus.PICKED && !inspected" type="warning" show-icon class="oqc-tip" :message="$t('scm.delivery.oqcTip')" />
+          <a-table row-key="inspectionId" size="small" :columns="oqcColumns" :data-source="detail.inspections" :pagination="false">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'inspNo'">
+                <a v-if="can('mes:qc:list')" @click="router.push({ path: '/qms/inspection', query: { keyword: record.inspNo } })">{{ record.inspNo }}</a>
+                <template v-else>{{ record.inspNo }}</template>
+              </template>
+              <template v-else-if="column.key === 'material'">{{ materialText(record.materialId) }}</template>
+              <template v-else-if="column.key === 'qty'">{{ formatQty(record.qty) }}</template>
+              <template v-else-if="column.key === 'result'">
+                <DictTag v-if="record.status === InspectionStatus.CONFIRMED" type="mes_qc_result" :value="record.result" />
+                <a-tag v-else color="processing" :bordered="false">{{ $t('scm.delivery.oqcPending') }}</a-tag>
+              </template>
+            </template>
+          </a-table>
+        </div>
 
         <div v-for="item in detail.items" :key="item.id" class="pick-block">
           <div class="pick-head">
@@ -156,14 +177,7 @@
       </div>
     </template>
 
-    <a-modal v-model:open="shipOpen" :title="$t('scm.delivery.ship')" :confirm-loading="shipping" @ok="submitShip">
-      <p>{{ $t('scm.delivery.shipTip') }}</p>
-      <a-form layout="vertical">
-        <a-form-item :label="$t('scm.delivery.bizDate')" required>
-          <a-date-picker v-model:value="bizDate" value-format="YYYY-MM-DD" class="full" />
-        </a-form-item>
-      </a-form>
-    </a-modal>
+    <DeliveryShipModal ref="shipModal" @shipped="onShipped" />
   </SubPage>
 </template>
 
@@ -186,17 +200,19 @@ import {
 import DictTag from '@/components/DictTag.vue'
 import SerialInput from '@/components/wms/SerialInput.vue'
 import DeliveryPacking from './DeliveryPacking.vue'
+import DeliveryShipModal from './DeliveryShipModal.vue'
 import DocNotePanel from './DocNotePanel.vue'
 import HoldShipmentAlert from './HoldShipmentAlert.vue'
 import StockSlotSelect from './StockSlotSelect.vue'
-import { cancelDelivery, getDelivery, pickDelivery, shipDelivery, suggestDelivery } from '@/api/scm/planning'
+import { cancelDelivery, getDelivery, pickDelivery, suggestDelivery } from '@/api/scm/planning'
 import { useUserStore } from '@/store/user'
-import { expiryStatus, formatQty, locationText, rowKey, splitSerials, today } from '@/components/wms/wms'
+import { expiryStatus, formatQty, locationText, rowKey, splitSerials } from '@/components/wms/wms'
 import { qty4 } from './scm'
 import { printDocs } from '@/utils/print'
 import { useI18n } from 'vue-i18n'
 
-import { DeliveryStatus } from '@/constants/enums'
+import { useDict } from '@/composables/useDict'
+import { DeliveryStatus, InspectionStatus, QcResult } from '@/constants/enums'
 /** 发货通知详情：拣货建议、确认拣货、出库、取消、打印拣货单。触发 changed */
 const props = defineProps({
   open: Boolean,
@@ -223,6 +239,21 @@ const editColumns = [
 ]
 
 const detail = ref()
+useDict('mes_qc_result')
+// ---------------------------------------------------------------- 出货检验
+const oqcColumns = [
+  { title: t('scm.delivery.oqcNo'), key: 'inspNo', width: 160 },
+  { title: t('scm.delivery.oqcMaterial'), key: 'material' },
+  { title: t('scm.delivery.batch'), dataIndex: 'batchNo', width: 140 },
+  { title: t('common.field.quantity'), key: 'qty', width: 110, align: 'right' },
+  { title: t('scm.delivery.oqcResult'), key: 'result', width: 110 }
+]
+/** 全部检验已确认且没有不合格（让步放行等情况以出库时后端校验为准） */
+const inspected = computed(() => (detail.value?.inspections || []).every((i) => i.status === InspectionStatus.CONFIRMED && i.result !== QcResult.FAIL))
+const materialText = (id) => {
+  const item = detail.value.items.find((i) => i.materialId === id)
+  return item ? `${item.materialCode} ${item.materialName}` : ''
+}
 const loading = ref(false)
 const editing = ref(false)
 /** 当前显示的拣货行：查看时为已保存的拣货，编辑时为可修改的副本 */
@@ -355,27 +386,17 @@ async function submitPick() {
 }
 
 // ---------------------------------------------------------------- 出库
-const shipOpen = ref(false)
-const shipping = ref(false)
-const bizDate = ref(today())
-async function submitShip() {
-  if (!bizDate.value) return message.warning(t('scm.delivery.selectBizDate'))
-  shipping.value = true
-  try {
-    const docId = await shipDelivery(props.deliveryId, bizDate.value)
-    shipOpen.value = false
-    await load()
-    emit('changed')
-    Modal.confirm({
-      title: t('scm.delivery.shipped'),
-      content: t('scm.delivery.shippedContent'),
-      okText: t('scm.delivery.viewOutDoc'),
-      cancelText: t('common.action.close'),
-      onOk: () => toTradeDoc(docId)
-    })
-  } finally {
-    shipping.value = false
-  }
+const shipModal = ref()
+async function onShipped(docId) {
+  await load()
+  emit('changed')
+  Modal.confirm({
+    title: t('scm.delivery.shipped'),
+    content: t('scm.delivery.shippedContent'),
+    okText: t('scm.delivery.viewOutDoc'),
+    cancelText: t('common.action.close'),
+    onOk: () => toTradeDoc(docId)
+  })
 }
 
 const toOrder = () => router.push({ path: '/scm/sales', query: { id: detail.value.orderId } })
@@ -430,10 +451,7 @@ const actions = computed(() => {
       label: t('scm.delivery.ship'),
       icon: ExportOutlined,
       primary: true,
-      run: () => {
-        bizDate.value = today()
-        shipOpen.value = true
-      }
+      run: () => shipModal.value.open(d)
     })
   }
   return list
@@ -479,6 +497,9 @@ defineExpose({ reload: load })
 </script>
 
 <style scoped>
+.oqc-tip {
+  margin-bottom: 8px;
+}
 .doc-desc {
   margin-bottom: 16px;
 }

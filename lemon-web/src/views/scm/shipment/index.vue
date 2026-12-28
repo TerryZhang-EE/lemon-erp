@@ -145,12 +145,22 @@
               <a-radio-group v-model:value="form.freightBearer" :options="bearerOptions" :disabled="billed" />
             </a-form-item>
           </a-col>
+          <a-col v-if="form.freight > 0" :xs="24" :sm="12">
+            <a-form-item :label="$t('scm.freight.settle')" name="freightSettle">
+              <a-radio-group v-model:value="settlement" :options="toOptions(dict.scm_freight_settle)" option-type="button" :disabled="billed" />
+            </a-form-item>
+          </a-col>
+          <a-col v-if="form.freight > 0 && settlement === FreightSettle.CASH" :xs="24" :sm="12">
+            <a-form-item :label="$t('scm.freight.account')" name="freightAccountId" :rules="[{ required: true, message: $t('scm.freight.selectAccount') }]">
+              <CashAccountSelect v-model:value="form.freightAccountId" :placeholder="$t('scm.freight.selectAccount')" :disabled="billed" />
+            </a-form-item>
+          </a-col>
           <a-col :xs="24" :sm="12">
             <a-form-item
               :label="$t('scm.shipment.carrierSupplier')"
               name="carrierSupplierId"
-              :required="carrierRequired"
-              :extra="$t('scm.shipment.carrierSupplierExtra')"
+              :rules="carrierRequired ? [{ required: true, message: $t('scm.freight.selectCarrier') }] : []"
+              :extra="carrierRequired ? $t('scm.shipment.carrierSupplierExtra') : undefined"
             >
               <PartnerSelect
                 v-model:value="form.carrierSupplierId"
@@ -158,7 +168,7 @@
                 carrier
                 :label="[form.carrierSupplierCode, form.carrierSupplierName].filter(Boolean).join(' ') || undefined"
                 allow-clear
-                :placeholder="$t('scm.shipment.noPayable')"
+                :placeholder="carrierRequired ? $t('scm.freight.selectCarrier') : $t('scm.freight.carrierOptional')"
                 :disabled="billed"
               />
             </a-form-item>
@@ -187,20 +197,32 @@
             <a-descriptions-item :label="$t('scm.shipment.trackingNo')">{{ detail.trackingNo || '-' }}</a-descriptions-item>
             <a-descriptions-item :label="$t('scm.shipment.freight')">
               {{ detail.freight != null ? '¥' + formatMoney(detail.freight) : '-' }}
+              <DictTag v-if="detail.freightSettle && detail.freight > 0" type="scm_freight_settle" :value="detail.freightSettle" />
               <span v-if="detail.carrierSupplierName && !detail.freightOnDoc" class="sub-text">{{ detail.freightBillId ? $t('scm.shipment.supplierBilled', { name: detail.carrierSupplierName }) : $t('scm.shipment.supplierParen', { name: detail.carrierSupplierName }) }}</span>
               <div v-if="detail.freight != null" class="sub-text">
                 <template v-if="detail.freightOnDoc">{{ $t('scm.freight.onDocHint', { no: detail.tradeDocNo }) }}</template>
                 <template v-else>
                   <DictTag type="scm_freight_bearer" :value="detail.freightBearer" />
-                  {{ detail.freightBearer === FreightBearer.CUSTOMER ? (detail.freightArBillId ? $t('scm.shipment.customerBilled') : $t('scm.shipment.customerHint')) : $t('scm.shipment.companyHint') }}
+                  {{ freightHint(detail) }}
+                  <div v-if="detail.freightIoId">
+                    <router-link v-if="userStore.hasPerm('fin:io:list')" :to="{ path: '/fin/income-expense', query: { id: detail.freightIoId } }">
+                      {{ $t('scm.freight.ioDoc') }}
+                    </router-link>
+                    <span v-else>{{ $t('scm.freight.ioDoc') }}</span>
+                  </div>
                 </template>
               </div>
             </a-descriptions-item>
             <a-descriptions-item :label="$t('scm.shipment.receiver')">{{ detail.receiver || '-' }} {{ detail.phone }}</a-descriptions-item>
             <a-descriptions-item :label="$t('scm.shipment.shipSign')">{{ detail.shipDate || '-' }} / {{ detail.signDate || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('scm.shipment.address')" :span="2">{{ detail.address || '-' }}</a-descriptions-item>
+            <a-descriptions-item :label="$t('scm.shipment.address')">{{ detail.address || '-' }}</a-descriptions-item>
           </a-descriptions>
-          <div class="section-title">{{ $t('scm.shipment.tracks') }}</div>
+          <div class="section-title">
+            {{ $t('scm.shipment.tracks') }}
+            <a-button v-if="canTrack && inTransit" type="link" size="small" @click="openAction('track')">
+              <template #icon><PlusOutlined /></template>{{ $t('scm.shipment.addTrackTitle') }}
+            </a-button>
+          </div>
           <a-timeline class="timeline">
             <a-timeline-item v-for="t in detail.tracks" :key="t.id" :color="trackColor(t.status)">
               <div>{{ t.content }}</div>
@@ -224,7 +246,7 @@
           <a-button v-if="[ShipmentStatus.PENDING, ShipmentStatus.EXCEPTION].includes(detail.status)" type="primary" @click="openAction('ship')">
             <template #icon><CarOutlined /></template>{{ detail.status === ShipmentStatus.PENDING ? $t('scm.shipment.ship') : $t('scm.shipment.continue') }}
           </a-button>
-          <a-button v-if="[ShipmentStatus.SHIPPED, ShipmentStatus.EXCEPTION].includes(detail.status)" type="primary" @click="openAction('sign')">
+          <a-button v-if="inTransit" type="primary" @click="openAction('sign')">
             <template #icon><CheckOutlined /></template>{{ $t('scm.shipment.sign') }}
           </a-button>
         </div>
@@ -265,6 +287,7 @@ import DictTag from '@/components/DictTag.vue'
 import FormDrawer from '@/components/FormDrawer.vue'
 import SearchForm from '@/components/SearchForm.vue'
 import TableToolbar from '@/components/TableToolbar.vue'
+import CashAccountSelect from '@/components/fin/CashAccountSelect.vue'
 import PartnerSelect from '@/components/scm/PartnerSelect.vue'
 import { partnerOptions } from '@/api/scm/partner'
 import { addShipment, deleteShipment, getShipment, pageShipment, shipmentAction, updateShipment } from '@/api/scm/shipment'
@@ -280,13 +303,13 @@ import { today } from '@/components/wms/wms'
 import { useI18n } from 'vue-i18n'
 import { useAction } from '@/composables/useAction'
 
-import { FreightBearer, ShipmentStatus } from '@/constants/enums'
+import { FreightBearer, FreightSettle, ShipmentStatus } from '@/constants/enums'
 import TableActions from '@/components/common/TableActions.vue'
 import { actionColumn } from '@/components/common/tableActions'
 const { t } = useI18n()
 const route = useRoute()
 const userStore = useUserStore()
-const dict = useDict('scm_shipment_status', 'scm_carrier', 'scm_freight_bearer')
+const dict = useDict('scm_shipment_status', 'scm_carrier', 'scm_freight_bearer', 'scm_freight_settle')
 
 const columns = [
   { title: t('scm.shipment.shipNo'), key: 'shipNo', width: 170 },
@@ -318,14 +341,7 @@ const editRequiresTracking = computed(() => form.value.carrier !== SELF_CARRIER 
   [ShipmentStatus.SHIPPED, ShipmentStatus.EXCEPTION].includes(form.value.status))
 const rules = {
   tradeDocId: [{ required: true, message: t('scm.shipment.selectDoc') }],
-  carrier: [{ required: true, message: t('scm.shipment.selectCarrier') }],
-  // 客户承担（代垫）运费时必须选择运费结算供应商，否则只有客户应收、没有承运商应付
-  carrierSupplierId: [
-    {
-      validator: (_rule, value) =>
-        carrierRequired.value && !value ? Promise.reject(t('scm.shipment.customerNeedsCarrier')) : Promise.resolve()
-    }
-  ]
+  carrier: [{ required: true, message: t('scm.shipment.selectCarrier') }]
 }
 const drawer = useFormDrawer({
   emptyForm: () => ({
@@ -334,6 +350,8 @@ const drawer = useFormDrawer({
     carrier: undefined,
     trackingNo: '',
     freight: undefined,
+    freightSettle: undefined,
+    freightAccountId: undefined,
     freightBearer: FreightBearer.COMPANY,
     carrierSupplierId: undefined,
     freightOnDoc: false,
@@ -349,11 +367,13 @@ const drawer = useFormDrawer({
   },
   create: addShipment,
   update: updateShipment,
-  toPayload: ({ tradeDocId, carrier, trackingNo, freight, freightBearer, carrierSupplierId, receiver, phone, address, remark }) => ({
+  toPayload: ({ tradeDocId, carrier, trackingNo, freight, freightBearer, freightAccountId, carrierSupplierId, receiver, phone, address, remark }) => ({
     tradeDocId,
     carrier,
     trackingNo,
     freight: freight ?? null,
+    freightSettle: settlement.value ?? null,
+    freightAccountId: freight > 0 && settlement.value === FreightSettle.CASH ? freightAccountId : null,
     freightBearer: freightBearer || FreightBearer.COMPANY,
     carrierSupplierId: carrierSupplierId ?? null,
     receiver,
@@ -364,18 +384,37 @@ const drawer = useFormDrawer({
   onSuccess: load
 })
 const { formRef, form } = drawer
-/** 已生成运费应付 / 代垫运费应收后，或运费已在销售出库单登记（issue #72，带出只读），运费、承担方、承运商不能再改 */
-const billed = computed(() => !!(form.value.freightBillId || form.value.freightArBillId || form.value.freightOnDoc))
+// 待发运的发运单填写运费后默认现付（与销售出库一致），出库单或订单带出的、用户选择的方式优先；与是否选择供应商无关。
+// 已发货的不再生成运费单据，旧数据没有结算方式时保持为空
+const settlement = computed({
+  get() {
+    const f = form.value
+    const pending = !f.status || f.status === ShipmentStatus.PENDING
+    return f.freightSettle ?? (f.freight > 0 && pending && !f.freightOnDoc ? FreightSettle.CASH : undefined)
+  },
+  set(value) {
+    form.value.freightSettle = value
+  }
+})
+/** 已生成运费单据后，或运费已在销售出库单登记（issue #72，带出只读），运费、承担方、承运商不能再改 */
+const billed = computed(() => !!(form.value.freightIoId || form.value.freightBillId || form.value.freightArBillId || form.value.freightOnDoc))
 /** 运费承担：本公司承担（销售费用）/ 客户承担（代垫，计入客户应收），供应商代垫只用于采购入库 */
 const bearerOptions = computed(() =>
   toOptions(dict.scm_freight_bearer).filter((d) => d.value === FreightBearer.COMPANY || d.value === FreightBearer.CUSTOMER)
 )
-/** 客户承担且有运费时必须选择承运商（运费结算供应商） */
-const carrierRequired = computed(() => !form.value.freightOnDoc && form.value.freightBearer === FreightBearer.CUSTOMER && form.value.freight > 0)
+const carrierRequired = computed(() => !billed.value && form.value.freight > 0 && settlement.value === FreightSettle.MONTHLY)
 watch(carrierRequired, (required) => {
   if (!required) formRef.value?.clearValidate('carrierSupplierId')
 })
-const bearerExtra = computed(() => (form.value.freightBearer === FreightBearer.CUSTOMER ? t('scm.shipment.customerHint') : t('scm.shipment.companyHint')))
+function freightHint(f) {
+  const customer = f.freightBearer === FreightBearer.CUSTOMER
+  if (f.freightSettle === FreightSettle.CASH) return t(customer ? 'scm.freight.shipmentAdvance' : 'scm.freight.shipmentCash')
+  // 旧版本未选结算方式就发货的，没有生成运费单据
+  if (f.freight > 0 && !f.freightSettle && f.status && f.status !== ShipmentStatus.PENDING) return t('scm.shipment.unsettledHint')
+  if (customer) return t(f.freightArBillId ? 'scm.shipment.customerBilled' : 'scm.shipment.customerHint')
+  return t('scm.shipment.companyHint')
+}
+const bearerExtra = computed(() => form.value.freightOnDoc ? undefined : freightHint({ ...form.value, freightSettle: settlement.value }))
 
 const docs = ref([])
 const docLoading = ref(false)
@@ -401,10 +440,13 @@ async function onDocSelect(id) {
   Object.assign(form.value, {
     freightOnDoc: onDoc,
     tradeDocNo: doc.docNo,
-    ...(onDoc
-      ? { freight: Number(doc.freight), freightBearer: doc.freightBearer, carrierSupplierId: doc.carrierSupplierId || undefined,
-          carrierSupplierName: doc.carrierSupplierName, carrierSupplierCode: '' }
-      : {})
+    freight: onDoc ? Number(doc.freight) : undefined,
+    freightBearer: doc.freightBearer || FreightBearer.COMPANY,
+    freightSettle: doc.freightSettle || undefined,
+    freightAccountId: doc.freightAccountId || undefined,
+    carrierSupplierId: doc.carrierSupplierId || undefined,
+    carrierSupplierName: doc.carrierSupplierName,
+    carrierSupplierCode: ''
   })
   const customers = await partnerOptions('customer', doc.partnerCode)
   const c = customers.find((p) => p.code === doc.partnerCode)

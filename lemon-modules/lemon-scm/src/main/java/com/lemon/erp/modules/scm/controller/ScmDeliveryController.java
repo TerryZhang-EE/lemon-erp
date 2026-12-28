@@ -12,6 +12,8 @@ import com.lemon.erp.modules.scm.dto.PackageRequest;
 import com.lemon.erp.modules.scm.entity.ScmDeliveryPackage;
 import com.lemon.erp.modules.scm.service.ScmDeliveryService;
 import com.lemon.erp.modules.scm.service.ScmPackingService;
+import com.lemon.erp.modules.scm.dto.DeliveryShipRequest;
+
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -25,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
 
 import java.time.LocalDate;
 import java.util.List;
@@ -83,8 +86,10 @@ public class ScmDeliveryController {
     @PostMapping("/{id}/ship")
     @PreAuthorize("@ss.hasPerm('scm:salesOut:add')")
     @OperLog(title = "发货通知出库", type = OperType.INSERT) // i18n-ignore
-    public R<Long> ship(@PathVariable Long id, @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate bizDate) {
-        return R.ok(deliveryService.ship(id, bizDate));
+    public R<Long> ship(@PathVariable Long id,
+                        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate bizDate,
+                        @Valid @RequestBody(required = false) DeliveryShipRequest req) {
+        return R.ok(deliveryService.ship(id, bizDate, req == null ? DeliveryShipRequest.EMPTY : req));
     }
 
     /** 装箱：箱列表（含箱内物料） */

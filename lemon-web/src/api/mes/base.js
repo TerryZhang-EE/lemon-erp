@@ -15,6 +15,8 @@ export const deleteWorkCenter = (id) => request.delete(`/mes/work-center/${ids(i
 export const workCenterOptions = () => request.get('/mes/work-center/options')
 
 /** BOM */
+export const bomComponents = (ids) => request.get('/mes/bom/components', { params: { ids: ids.join(',') } })
+export const importBomItems = (data, params) => request.post('/mes/bom/import', data, { params })
 export const pageBom = (params) => request.get('/mes/bom', { params })
 export const getBom = (id) => request.get(`/mes/bom/${id}`)
 export const bomsOfMaterial = (materialId) => request.get(`/mes/bom/material/${materialId}`)
@@ -25,6 +27,12 @@ export const setDefaultBom = (id) => request.put(`/mes/bom/${id}/default`)
 export const deleteBom = (id) => request.delete(`/mes/bom/${ids(id)}`)
 
 /** 设备与维护 */
+/** 全部生产班次 */
+export const listShifts = () => request.get('/mes/shift')
+/** 整体保存班次：[{ id, name, startTime, endTime, hours }]，不在列表中的删除 */
+export const saveShifts = (items) => request.put('/mes/shift', { items })
+/** 报工时工作中心的班次、默认班次和日期：{ workCenterId, shiftId（派工指定的班次） } → { shifts, shiftId, date } */
+export const currentShift = (params) => request.get('/mes/shift/current', { params })
 export const pageEquipment = (params) => request.get('/mes/equipment', { params })
 export const getEquipment = (id) => request.get(`/mes/equipment/${id}`)
 export const addEquipment = (data) => request.post('/mes/equipment', data)

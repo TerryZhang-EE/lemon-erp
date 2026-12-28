@@ -1,5 +1,9 @@
 package com.lemon.erp.modules.scm.service;
 
+import java.util.Objects;
+import org.springframework.beans.factory.ObjectProvider;
+import com.lemon.erp.framework.quality.ShipmentInspection;
+//import com.lemon.erp.framework.finance.BaseCurrencyProvider;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lemon.erp.common.exception.BizException;
@@ -93,6 +97,7 @@ public class ScmTradeDocService {
     private final DocNoService docNoService;
     private final ApplicationEventPublisher eventPublisher;
     private final StockHoldService holdService;
+    private final ObjectProvider<ShipmentInspection> inspections;
     private final ScmReservationService reservationService;
     private final ScmStockCosts stockCosts;
     private final DirectGifts directGifts;
@@ -139,6 +144,12 @@ public class ScmTradeDocService {
         return post(kind, req, null);
     }
 
+    /** 出入库并生成单据，不校验出货检验：发货通知出库（出库前已按批次校验）、寄售结算（货物已在客户处） */
+    @Transactional
+    Long createChecked(TradeKind kind, TradeDocRequest req) {
+        return create(kind, req, orderService.getAccessible(kind.getOrderKind(), req.orderId()), null);
+    }
+
     /**
      * 审核草稿时沿用草稿的单据号、制单人和制单部门（审核人为当前用户）
      */
@@ -151,10 +162,22 @@ public class ScmTradeDocService {
      * @param origin 草稿审核时为草稿的单据号、制单人、部门，直接保存时为 null
      */
     Long post(TradeKind kind, TradeDocRequest req, Origin origin) {
+        if (kind == TradeKind.SALES_OUT) {
+            inspections.ifAvailable(i -> i.checkDirect(materialIds(req)));
+        }
         if (req.direct()) {
             return createDirect(kind, req, origin);
         }
         return create(kind, req, orderService.getAccessible(kind.getOrderKind(), req.orderId()), origin);
+    }
+
+    private Set<Long> materialIds(TradeDocRequest req) {
+        Set<Long> ids = req.items().stream().map(TradeDocItemRequest::materialId).filter(Objects::nonNull).collect(Collectors.toSet());
+        List<Long> orderItemIds = req.items().stream().map(TradeDocItemRequest::orderItemId).filter(Objects::nonNull).distinct().toList();
+        if (!orderItemIds.isEmpty()) {
+            orderItemMapper.selectByIds(orderItemIds).forEach(i -> ids.add(i.getMaterialId()));
+        }
+        return ids;
     }
 
     /**
@@ -199,7 +222,8 @@ public class ScmTradeDocService {
                     r.discountRate(), r.discountAmount()));
         }
         ScmOrder order = orderService.createDirect(kind.getOrderKind(), new OrderRequest(req.partnerId(), req.bizDate(), req.bizDate(),
-                req.warehouseId(), req.remark(), lines, null, null, null, null, req.wholeDiscount(), req.invoiceKind()), req.salesmanId(),
+                req.warehouseId(), req.remark(), lines, null, null, null, null, req.wholeDiscount(), req.invoiceKind(),
+                kind == TradeKind.SALES_OUT ? req.freightSettle() : null), req.salesmanId(),
                 kind.isReturns(), origin == null);
         // 订单明细按插入顺序与请求的普通明细一一对应，买赠促销生成的赠品行在其后
         List<ScmOrderItem> orderItems = orderItemMapper.selectByOrderId(order.getId());
@@ -212,6 +236,11 @@ public class ScmTradeDocService {
         List<ScmOrderItem> giftItems = orderItems.subList(normal.size(), orderItems.size()).stream()
                 .filter(i -> Integer.valueOf(1).equals(i.getGift())).toList();
         items.addAll(directGifts.lines(giftItems, giftReqs, req.warehouseId()));
+        if (kind == TradeKind.SALES_OUT) {
+            // 按促销规则自动补上的赠品不在请求中，按实际出库的订单明细再校验
+            Set<Long> shipped = orderItems.stream().map(ScmOrderItem::getMaterialId).collect(Collectors.toSet());
+            inspections.ifAvailable(i -> i.checkDirect(shipped));
+        }
         return create(kind, new TradeDocRequest(order.getId(), req.warehouseId(), req.bizDate(), req.remark(), false, items,
                 null, null, null, req.freight(), req.freightBearer(), req.carrierSupplierId(), null, null, req.freightSettle(),
                 req.freightAccountId()), order, origin);
@@ -242,7 +271,8 @@ public class ScmTradeDocService {
             // 客户或订单有未完成的「暂缓发货」事项（业务参数为禁止时）
             docNoteService.checkBeforeShipment(order);
         }
-        Freight freight = checkFreight(kind, req);
+        FreightSettle preference = salesFreightSettle(kind, req, order);
+        Freight freight = checkFreight(kind, req, preference);
         FreightBearer freightBearer = freight == null ? null : freight.bearer();
         if (req.orderDiscount() != null && kind != TradeKind.PURCHASE_IN) {
             throw new BizException("scm.error.orderDiscountOnlyPurchaseIn");
@@ -348,7 +378,7 @@ public class ScmTradeDocService {
         doc.setFreightBearer(freightBearer);
         doc.setFreightCost(freightCost);
         doc.setCarrierSupplierId(freight == null ? null : freight.carrierId());
-        doc.setFreightSettle(freight == null ? null : freight.settle());
+        doc.setFreightSettle(freight == null ? preference : freight.settle());
         doc.setFreightAccountId(freight == null ? null : freight.accountId());
         doc.setDeptId(deptId);
         // 制单人：草稿的制单人（为空时由插件填当前用户）；审核人为当前用户
@@ -427,6 +457,14 @@ public class ScmTradeDocService {
                 .eq(ScmTradeDoc::getId, docId));
     }
 
+    /** 本次出库优先，未指定时沿用销售订单。未登记运费时也保留偏好，供后续物流发运使用。 */
+    static FreightSettle salesFreightSettle(TradeKind kind, TradeDocRequest req, ScmOrder order) {
+        if (kind != TradeKind.SALES_OUT) {
+            return null;
+        }
+        return req.freightSettle() != null || order == null ? req.freightSettle() : order.getFreightSettle();
+    }
+
     /**
      * 规范化后的运费
      *
@@ -448,7 +486,7 @@ public class ScmTradeDocService {
      *
      * @return 没有运费时为 null
      */
-    static Freight normalizeFreight(TradeKind kind, TradeDocRequest req) {
+    static Freight normalizeFreight(TradeKind kind, TradeDocRequest req, FreightSettle preference) {
         if (!req.hasFreight()) {
             return null;
         }
@@ -473,7 +511,10 @@ public class ScmTradeDocService {
         if (kind == TradeKind.SALES_RETURN) {
             return new Freight(bearer, null, null, null);
         }
-        FreightSettle settle = req.freightSettle() == null ? FreightSettle.CASH : req.freightSettle();
+        FreightSettle settle = preference != null ? preference : req.freightSettle();
+        if (settle == null) {
+            settle = FreightSettle.CASH;
+        }
         return new Freight(bearer, settle, req.carrierSupplierId(), settle == FreightSettle.CASH ? req.freightAccountId() : null);
     }
 
@@ -482,8 +523,8 @@ public class ScmTradeDocService {
      *
      * @return 运费，没有运费时为 null
      */
-    private Freight checkFreight(TradeKind kind, TradeDocRequest req) {
-        Freight freight = normalizeFreight(kind, req);
+    private Freight checkFreight(TradeKind kind, TradeDocRequest req, FreightSettle preference) {
+        Freight freight = normalizeFreight(kind, req, preference);
         if (freight == null) {
             return null;
         }
