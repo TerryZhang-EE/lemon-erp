@@ -188,6 +188,9 @@ public class WmsVariantService {
     @Transactional
     public int generate(Long templateId, Map<Long, List<Long>> valueIds) {
         WmsMaterial template = requireTemplate(templateId, true);
+        if (template.isVirtualGoods()) {
+            throw new BizException("wms.error.variantMaterialCannotBeVirtual");
+        }
         if (valueIds == null || valueIds.isEmpty() || valueIds.values().stream().anyMatch(l -> l == null || l.isEmpty())) {
             throw new BizException("wms.error.selectLeastOneValueEachAttribute");
         }
@@ -268,6 +271,9 @@ public class WmsVariantService {
             m.setSpec(spec.length() > 128 ? spec.substring(0, 128) : spec);
             m.setUnit(template.getUnit());
             m.setCategory(template.getCategory());
+            m.setBrand(template.getBrand());
+            m.setProductType(template.getProductType());
+            m.setWeight(template.getWeight());
             m.setBatchEnabled(template.getBatchEnabled());
             m.setSerialEnabled(template.getSerialEnabled());
             m.setIqcRequired(template.getIqcRequired());

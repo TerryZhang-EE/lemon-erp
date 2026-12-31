@@ -22,6 +22,8 @@ public class MaterialPlanView {
     private String category;
     private Integer batchEnabled;
     private Integer serialEnabled;
+    /** 虚拟商品（服务项目，1 是） */
+    private Integer isVirtual;
     private BigDecimal safetyStock;
     /** 库存上限、库存预警方式（分仓库时安全库存、上限为各仓库之和） */
     private BigDecimal maxStock;
@@ -39,6 +41,11 @@ public class MaterialPlanView {
     private BigDecimal overIssueRate;
     private String planner;
     private Integer fqcRequired;
+    private Integer oqcRequired;
+    /** 1 倒冲，完工入库时从倒冲仓库自动扣料 */
+    private Integer backflush;
+    private Long backflushWarehouseId;
+    private String backflushWarehouseName;
 
     private Long bomId;
     private String bomVersion;

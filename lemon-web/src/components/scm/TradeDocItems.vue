@@ -2,7 +2,7 @@
   <div>
     <div class="items-head">
       <span class="section-title">
-        {{ $t('scm.trade.itemsSummary', { rows: form.items.length, qty: formatQty(totalQty), amount: formatMoney(totalAmount) }) }}
+        {{ $t('scm.trade.itemsSummary', { rows: form.items.length, qty: formatQty(totalQty), amount: quoteReady ? formatMoney(totalAmount) : '—' }) }}
         <span v-if="totalWeight > 0" class="sub-text">{{ $t('scm.weight.total', { weight: formatWeight(totalWeight) }) }}</span>
       </span>
       <a-space>
@@ -29,7 +29,7 @@
             <div class="sub-text">{{ record.spec }}</div>
           </template>
           <a-form-item v-else-if="direct" :name="lines.itemName(record, 'materialId')" :rules="requiredRule($t('scm.trade.selectMaterial'))" class="cell-item">
-            <MaterialSelect v-model:value="record.materialId" :label="record.materialLabel" @select="(m) => applyMaterial(record, m)" />
+            <MaterialSelect v-model:value="record.materialId" :virtual="conf.orderKind === 'sales'" :label="record.materialLabel" @select="(m) => applyMaterial(record, m)" />
           </a-form-item>
           <template v-else>
             <div>{{ record.materialCode }} {{ record.materialName }}</div>
@@ -37,14 +37,16 @@
           </template>
           <div class="row-tags">
             <a-tag v-if="record.gift" color="green" :bordered="false">{{ $t('scm.trade.giftTag') }}</a-tag>
+            <a-tag v-if="record.isVirtual === 1" color="cyan" :bordered="false">{{ $t('wms.material.virtualTag') }}</a-tag>
             <a-tag v-if="record.batchEnabled === 1" color="blue" :bordered="false">{{ $t('scm.trade.batch') }}</a-tag>
             <a-tag v-if="record.serialEnabled === 1" color="purple" :bordered="false">{{ $t('scm.trade.serialNo') }}</a-tag>
           </div>
         </template>
         <template v-else-if="column.key === 'limit'">
           <div>{{ formatQty(record.limit) }} {{ record.unit }}</div>
-          <div class="sub-text">¥{{ formatMoney(record.grossPrice ?? record.price) }} / {{ record.unit || $t('common.field.unit') }}</div>
-        </template>
+          <div v-if="record.quote" class="sub-text">¥{{ formatMoney(record.quote.grossPrice) }} / {{ record.unit || $t('common.field.unit') }}</div>        </template>
+        <!-- 虚拟商品（服务项目）不管库存：不选仓库、库位、批次 -->
+        <span v-else-if="record.isVirtual === 1 && STOCK_KEYS.includes(column.key)" class="sub-text">{{ $t('scm.trade.virtualNoStock') }}</span>
         <template v-else-if="column.key === 'warehouse'">
           <WarehouseSelect
             :value="record.warehouseId"
@@ -149,7 +151,11 @@
       {{ $t('scm.trade.promoTotal', { amount: formatMoney(promo.discountAmount) }) }}
     </div>
     <WholeDiscountBar v-if="direct && form.items.length" v-model:value="form.wholeDiscount" :total="discountBase" :disabled="discountLocked" />
-    <TradeRefDiscount v-if="!direct" :kind="kind" :form="form" :total-amount="totalAmount" />
+    <a-alert v-if="quoteFailed" type="warning" show-icon :message="$t('scm.trade.quoteFailed')">
+      <template #action><a-button size="small" @click="quoteRetry++">{{ $t('scm.trade.quoteRetry') }}</a-button></template>
+    </a-alert>
+    <div v-else-if="!quoteReady" class="sub-text">{{ $t('scm.trade.waitQuote') }}</div>
+    <TradeRefDiscount v-if="!direct" :kind="kind" :form="form" :total-amount="totalAmount" :ready="quoteReady" />
     <PriceReference ref="referenceRef" pickable @pick="pickPrice" />
   </div>
 </template>
@@ -176,11 +182,12 @@ import { useUserStore } from '@/store/user'
 import TaxRateTitle from './TaxRateTitle.vue'
 import { applyTaxRate, useTaxRates } from './taxRate'
 import { defaultPrices } from '@/api/scm/pricing'
+import { previewTrade } from '@/api/scm/trade'
 import { previewPromotion } from '@/api/scm/sourcing'
 import { giftExpected, syncGifts } from './giftRows'
 import { useLineItems } from '@/composables/useLineItems'
 import { fillPutaway, formatQty } from '@/components/wms/wms'
-import { TRADE_KINDS, formatMoney, lineAmount, newTradeRow } from './scm'
+import { TRADE_KINDS, formatMoney, newTradeRow } from './scm'
 import { round2 } from '@/utils/number'
 
 /**
@@ -204,6 +211,7 @@ const priceKind = computed(() => (conf.value.orderKind === 'sales' ? 'SALES' : '
 /** 入库类单据（采购入库、销售退货）可按上架策略推荐库位 */
 const inbound = computed(() => props.kind === 'purchaseIn' || props.kind === 'salesReturn')
 const requiredRule = (msg) => [{ required: true, message: msg }]
+const STOCK_KEYS = ['warehouse', 'slot', 'location', 'batchNo']
 
 // 新明细的税率：表头发票类型的税率，没有时为业务参数「默认税率」（issue #82）
 const tax = useTaxRates()
@@ -241,9 +249,44 @@ const columns = computed(() => {
 })
 
 const totalQty = computed(() => props.form.items.reduce((sum, i) => sum + (Number(i.qty) || 0), 0))
-/** 明细合计：直接开单按行折扣后的金额；引用订单按优惠前单价（整单优惠在合计处扣减） */
+// 原单仅用于确定订单明细和批次。退货价、补发价、优惠及尾差均由后端按最新执行余额逐行计算。
+const quoteReady = ref(true)
+const quoteFailed = ref(false)
+const quoteRetry = ref(0)
+watch(
+  () => [
+    props.kind, props.direct, props.form.orderId, props.form.replenish, props.form.orderDiscount, quoteRetry.value,
+    props.form.items.map((i) => ({ orderItemId: i.orderItemId, qty: i.qty || 0 }))
+  ],
+  ([kind, direct, orderId, replenish, orderDiscount, , items], _, onCleanup) => {
+    quoteFailed.value = false
+    quoteReady.value = direct || !orderId || !items.length
+    if (quoteReady.value) return
+    const rows = props.form.items
+    rows.forEach((i) => { i.quote = undefined })
+    let stale = false
+    const timer = setTimeout(async () => {
+      try {
+        const values = await previewTrade(kind, { orderId, replenish, orderDiscount, items })
+        if (stale) return
+        rows.forEach((row, i) => { row.quote = values[i] })
+        quoteReady.value = true
+      } catch {
+        if (!stale) quoteFailed.value = true
+      }
+    }, 180)
+    onCleanup(() => {
+      stale = true
+      clearTimeout(timer)
+    })
+  },
+  { immediate: true }
+)
+
+/** 引用订单时直接合计本次实际金额和分摊，不用四位单价乘数量反算 */
 const totalAmount = computed(() =>
-  round2(props.form.items.reduce((sum, i) => sum + (props.direct ? lineCalc(i).amount : lineAmount(i.qty, i.grossPrice ?? i.price)), 0))
+  round2(props.form.items.reduce((sum, i) => sum + (props.direct ? lineCalc(i).amount
+    : Number(i.quote?.amount ?? 0) + Number(i.quote?.discountShare ?? 0)), 0))
 )
 /** 合计重量（千克）：直接开单按物料单位重量，引用订单按订单行的重量折算 */
 const totalWeight = computed(() => props.form.items.reduce((sum, i) => sum + lineWeight(i), 0))
@@ -310,6 +353,7 @@ function applyMaterial(row, m) {
     batchEnabled: m.batchEnabled,
     serialEnabled: m.serialEnabled,
     unitWeight: Number(m.weight) || undefined,
+    isVirtual: m.isVirtual,
     priceAuto: true,
     batchNo: undefined
   })
@@ -407,7 +451,8 @@ const promoLine = (row) => {
   return line && line.origPrice != null ? line : null
 }
 
-defineExpose({ addRow, fillPrices })
+const quotedAmount = computed(() => round2(props.form.items.reduce((sum, i) => sum + Number(i.quote?.amount ?? 0), 0)))
+defineExpose({ addRow, fillPrices, quoteReady, quotedAmount })
 </script>
 
 <style scoped>

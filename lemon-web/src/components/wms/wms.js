@@ -4,7 +4,7 @@ import { currentLocale, t } from '@/locales'
 import { qty } from '@/utils/number'
 import { rowKey as newRowKey } from '@/composables/useLineItems'
 
-import { StockInType, StockOutType, TransferFeeSettle, TransferPricing, WmsDocStatus } from '@/constants/enums'
+import { StockInType, StockOutType, TransferDiffType, TransferFeeSettle, TransferPricing, WmsDocStatus } from '@/constants/enums'
 /** 出入库单的种类（与后端 StockBizType 的路径一致） */
 export const DOC_KINDS = {
   in: {
@@ -93,6 +93,12 @@ function fullyReceived(d) {
   return d.receivedQty == null || Number(d.receivedQty) === Number(d.totalQty)
 }
 
+/** 实发已验收完、仍有多发待处理的序列号明细，可继续分批登记。每条调拨明细只显示一次。 */
+export function pendingOverItems(doc, diffs) {
+  const ids = new Set(diffs.filter((d) => !d.resolution && d.diffType === TransferDiffType.OVER).map((d) => d.itemId))
+  return doc.items.filter((i) => i.serialEnabled === 1 && Number(i.remainingQty) === 0 && ids.has(i.id))
+}
+
 /** 负数（红字单据）标红 */
 export const negativeClass = (n) => (Number(n) < 0 ? 'qty-negative' : undefined)
 
@@ -140,7 +146,8 @@ export { rowKey } from '@/composables/useLineItems'
  * @param key 库位字段，调拨的调入库位为 toLocationId
  */
 export async function fillPutaway(warehouseId, rows, key = 'locationId') {
-  const targets = rows.filter((r) => r.materialId && !r[key])
+  // 虚拟商品（服务项目）不入库，不推荐库位
+  const targets = rows.filter((r) => r.materialId && !r[key] && r.isVirtual !== 1)
   if (!warehouseId || !targets.length) return 0
   const res = await suggestPutaway({ warehouseId, lines: targets.map((r) => ({ materialId: r.materialId, batchNo: r.batchNo || null })) })
   let filled = 0

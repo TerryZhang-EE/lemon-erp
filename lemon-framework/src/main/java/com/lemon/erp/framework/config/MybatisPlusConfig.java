@@ -20,6 +20,10 @@ import org.apache.ibatis.reflection.MetaObject;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import org.apache.ibatis.mapping.DatabaseIdProvider;
+import org.apache.ibatis.mapping.VendorDatabaseIdProvider;
+import java.util.Properties;
+
 import java.time.LocalDateTime;
 import java.util.Map;
 
@@ -28,6 +32,17 @@ public class MybatisPlusConfig {
 
     public static final long MAX_PAGE_SIZE = 500L;
     private static final String CREATE_BY = "createBy";
+
+
+    @Bean
+    public DatabaseIdProvider databaseIdProvider() {
+        Properties dialects = new Properties();
+        dialects.setProperty("MySQL", "mysql");
+        VendorDatabaseIdProvider provider = new VendorDatabaseIdProvider();
+        provider.setProperties(dialects);
+        return provider;
+    }
+
 
     @Bean
     public MybatisPlusInterceptor mybatisPlusInterceptor(TenantProperties tenantProperties) {

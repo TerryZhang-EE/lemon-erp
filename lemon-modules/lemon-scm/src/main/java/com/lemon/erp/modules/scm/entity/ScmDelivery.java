@@ -1,11 +1,13 @@
 package com.lemon.erp.modules.scm.entity;
 
+import com.lemon.erp.framework.quality.ShipmentInspection;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.lemon.erp.common.base.BaseEntity;
 import com.lemon.erp.modules.scm.model.DeliveryStatus;
+import com.lemon.erp.modules.scm.model.FreightSettle;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -54,6 +56,9 @@ public class ScmDelivery extends BaseEntity {
 
     @TableField(exist = false)
     private String orderNo;
+
+    @TableField(exist = false)
+    private FreightSettle freightSettle;
     @TableField(exist = false)
     private String customerName;
     @TableField(exist = false)
@@ -72,4 +77,7 @@ public class ScmDelivery extends BaseEntity {
     private List<ScmDeliveryPick> picks;
     @TableField(exist = false)
     private String waveNo;
+    /** 详情：出货检验情况 */
+    @TableField(exist = false)
+    private List<ShipmentInspection.Result> inspections;
 }

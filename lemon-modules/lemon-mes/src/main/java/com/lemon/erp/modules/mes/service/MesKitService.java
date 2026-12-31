@@ -22,6 +22,7 @@ import com.lemon.erp.modules.mes.mapper.MesWoMaterialMapper;
 import com.lemon.erp.modules.mes.mapper.MesWorkOrderMapper;
 import com.lemon.erp.modules.mes.model.SupplyType;
 import com.lemon.erp.modules.mes.model.WorkOrderStatus;
+import com.lemon.erp.modules.mes.model.WorkOrderType;
 import com.lemon.erp.modules.scm.dto.OrderItemRequest;
 import com.lemon.erp.modules.scm.dto.OrderRequest;
 import com.lemon.erp.modules.scm.entity.ScmSupplierPrice;
@@ -197,6 +198,9 @@ public class MesKitService {
         if (!wo.getStatus().isOpen()) {
             throw new BizException("mes.error.workOrderHasEnded", wo.getWoNo());
         }
+        if (wo.getWoType() == WorkOrderType.REWORK && wo.getMaterialId().equals(req.materialId())) {
+            throw new BizException("mes.error.reworkSubjectNoSubstitute");
+        }
         Map<Long, MesWoMaterial> lines = woMaterialMapper.selectByWo(wo.getId()).stream()
                 .collect(Collectors.toMap(MesWoMaterial::getMaterialId, Function.identity()));
         MesWoMaterial main = lines.get(req.materialId());
@@ -206,7 +210,7 @@ public class MesKitService {
         MesMaterialSubstitute sub = materialPlanService.substitutes(List.of(req.materialId())).getOrDefault(req.materialId(), List.of())
                 .stream().filter(s -> s.getSubstituteId().equals(req.substituteId())).findFirst()
                 .orElseThrow(() -> new BizException("mes.error.doesNotHaveSubstitute", main.getMaterialCode(), main.getMaterialName()));
-        WmsMaterial subMaterial = materialService.getEnabled(List.of(req.substituteId())).get(req.substituteId());
+        WmsMaterial subMaterial = materialService.getStockable(List.of(req.substituteId())).get(req.substituteId());
         BigDecimal toIssue = main.getRequiredQty().add(main.getSupplementQty()).subtract(main.getIssuedQty()).max(BigDecimal.ZERO);
         if (req.qty().compareTo(toIssue) > 0) {
             throw new BizException("mes.error.substitutionQuantityCannotExceedPrimaryMaterial", toIssue.stripTrailingZeros().toPlainString());
