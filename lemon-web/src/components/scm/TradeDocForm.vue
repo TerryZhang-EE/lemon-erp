@@ -79,7 +79,7 @@
 
       <HoldShipmentAlert v-if="kind === 'salesOut'" ref="holdRef" :customer-id="form.partnerId" :order-id="form.orderId" />
 
-      <TradeDocItems :kind="kind" :form="form" :direct="direct" :line-warehouse="lineWarehouse" />
+      <TradeDocItems ref="itemEditor" :kind="kind" :form="form" :direct="direct" :line-warehouse="lineWarehouse" />
 
       <!-- 运费：采购入库生成运费应付单；销售出库、退货的运费见 TradeFreight（issue #72、#73） -->
       <TradeFreight :kind="kind" :form="form" :purchase-freight-cost="bizRules['scm.purchaseFreight.cost']" />
@@ -117,7 +117,7 @@ import { useFormDrawer } from '@/composables/useFormDrawer'
 import { useBizRules } from '@/composables/useBizRules'
 import { useUserStore } from '@/store/user'
 import { locationText, rowKey, today } from '@/components/wms/wms'
-import { ORDER_KINDS, TRADE_KINDS, formatMoney, freightForm, freightPayload, grossPrice, netQty, newTradeRow, remainingQty } from './scm'
+import { ORDER_KINDS, TRADE_KINDS, formatMoney, freightForm, freightPayload, netQty, newTradeRow, remainingQty } from './scm'
 import { discountFields, discountPayload } from './lineDiscount'
 import { OrderSource, OrderStatus, PurchaseFreightCost } from '@/constants/enums'
 
@@ -137,6 +137,7 @@ const userStore = useUserStore()
 
 const conf = computed(() => TRADE_KINDS[props.kind])
 const holdRef = ref()
+const itemEditor = ref()
 const orderConf = computed(() => ORDER_KINDS[conf.value.orderKind])
 const tip = computed(() => {
   const items = form.value.items.filter((i) => i.materialId)
@@ -194,7 +195,7 @@ async function saveNew(data) {
 
 async function saveDraft(id, data) {
   // 只有审核权限（如会计）时按已保存的内容审核，修改草稿需要新增权限
-  if (mode.value === 'post') await postTradeDraft(props.kind, id, userStore.hasPerm(`scm:${props.kind}:add`) ? data : undefined)
+  if (mode.value === 'post') await postTradeDraft(props.kind, id, userStore.hasPerm(`scm:${props.kind}:add`) ? data : undefined, data.revision)
   else await updateTradeDraft(props.kind, id, data)
   emit('success', { posted: posted() })
 }
@@ -209,6 +210,9 @@ const drawer = useFormDrawer({
     const byOrder = !!f.orderId
     return {
       orderId: f.orderId || null,
+      revision: f.revision,
+      quotedAmount: byOrder ? itemEditor.value.quotedAmount : null,
+      quotedLineAmounts: byOrder ? f.items.map((i) => i.quote.amount) : null,
       partnerId: byOrder ? null : f.partnerId,
       salesmanId: !byOrder && props.kind === 'salesOut' ? f.salesmanId || null : null,
       warehouseId: f.warehouseId,
@@ -246,8 +250,13 @@ const { form, formRef, isEdit } = drawer
 const baseSubmit = drawer.submit
 drawer.submit = async () => {
   if (posted() && holdRef.value && !(await holdRef.value.confirm())) return
+  if (form.value.orderId && !itemEditor.value?.quoteReady) {
+    message.warning(t('scm.trade.waitQuote'))
+    return
+  }
   return baseSubmit()
 }
+
 const showDraftActions = computed(() => draftMode.value || isEdit.value)
 
 /** 底部按钮：先确定保存方式再提交（校验、保存、提示、关闭由 useFormDrawer 处理） */
@@ -309,7 +318,7 @@ function searchSources(keyword) {
 /** 订单明细 → 表单行的公共部分 */
 const base = (i) => ({
   key: rowKey(), orderItemId: i.id, materialId: i.materialId, materialCode: i.materialCode, materialName: i.materialName,
-  spec: i.spec, unit: i.unit, batchEnabled: i.batchEnabled, serialEnabled: i.serialEnabled, isVirtual: i.isVirtual, price: Number(i.price), grossPrice: grossPrice(i),
+  spec: i.spec, unit: i.unit, batchEnabled: i.batchEnabled, serialEnabled: i.serialEnabled, isVirtual: i.isVirtual,
   unitWeight: Number(i.qty) > 0 && Number(i.weight) > 0 ? Number(i.weight) / Number(i.qty) : undefined,
   warehouseId: null, locationId: null, batchNo: undefined, slot: undefined, slotLabel: undefined, available: undefined, serialNos: undefined
 })
@@ -320,7 +329,7 @@ function orderRows(order, doc) {
     return doc.items
       .map((d) => ({ d, i: items.get(d.orderItemId) }))
       .filter(({ i }) => i && netQty(i) > 0)
-      .map(({ d, i }) => ({ ...base(i), price: Number(d.price), grossPrice: grossPrice(d), limit: netQty(i), qty: undefined, batchNo: d.batchNo || undefined }))
+      .map(({ d, i }) => ({ ...base(i), limit: netQty(i), qty: undefined, batchNo: d.batchNo || undefined }))
   }
   return order.items
     .map((i) => ({ i, limit: isReturn.value ? netQty(i) : remainingQty(i) }))
@@ -410,7 +419,7 @@ async function loadDraft(id) {
   // 退货草稿没有原单时是从订单进入的：订单不可更换
   fixedOrder.value = isReturn.value && !!d.orderId && !d.sourceDocId
   const head = {
-    id: d.id, docNo: d.docNo, orderId: d.orderId || undefined, sourceDocId: d.sourceDocId || undefined,
+    id: d.id, revision: d.revision, docNo: d.docNo, orderId: d.orderId || undefined, sourceDocId: d.sourceDocId || undefined,
     partnerId: d.partnerId, partnerLabel: [d.partnerCode, d.partnerName].filter(Boolean).join(' '), salesmanId: d.salesmanId || undefined,
     warehouseId: d.warehouseId, bizDate: d.bizDate, remark: d.remark || '', replenish: d.replenish === 1,
     wholeDiscount: d.wholeDiscount != null ? Number(d.wholeDiscount) : undefined,
